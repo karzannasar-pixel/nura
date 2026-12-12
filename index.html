@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ckb" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>سیستەمی کۆگا</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101327;color:#eef;font-family:system-ui,Tahoma,sans-serif;padding:16px 16px 96px;max-width:520px;margin-inline:auto}
+h1{font-size:22px}h2{font-size:17px;margin-top:22px}
+.card{background:#1b1f38;border:1px solid #2c3152;border-radius:18px;padding:14px;margin-bottom:10px}
+.hero{background:linear-gradient(150deg,#1d2354,#4140ad);padding:20px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stat{background:#ffffff14;border-radius:14px;padding:10px;font-size:12px}.stat b{display:block;font-size:26px}
+input,select,button{font:inherit;width:100%;padding:11px;border-radius:12px;border:1px solid #363c63;background:#14172d;color:#eef;margin-top:8px}
+button{background:#6366f1;border:0;cursor:pointer}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between}.row button{width:auto;margin:0;padding:8px 14px}
+.low{color:#ff7a7a}.muted{color:#9aa0c3;font-size:13px}
+nav{position:fixed;bottom:10px;left:10px;right:10px;max-width:500px;margin:auto;display:flex;gap:4px;background:#171a30;border:1px solid #2c3152;border-radius:26px;padding:6px}
+nav button{margin:0;background:none;font-size:13px;padding:10px 2px}nav button.on{background:#6366f1}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<nav id="nav" hidden></nav>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script>
+// ١) ئەم دوو دێڕە پڕ بکەرەوە (Supabase > Project Settings > API)
+const SUPABASE_URL = '';
+const SUPABASE_KEY = ''; // تەنها anon / publishable ، هەرگیز service_role نا
+
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const day = (add = 0) => new Date(Date.now() + add * 864e5).toLocaleDateString('en-CA', {timeZone:'Asia/Baghdad'});
+const ROLES = {pending:'چاوەڕوان', admin:'بەڕێوەبەر', accountant:'ژمێریار', keeper:'کارمەندی کۆگا'};
+let db, me, tab = 'home', scanner;
+const can = (...r) => r.includes(me.role);
+const run = async q => { const {data, error} = await q; if (error) { alert(error.message); throw error; } return data; };
+
+async function start() {
+  if (!SUPABASE_URL || !SUPABASE_KEY) { $('#app').innerHTML = '<div class="card">سەرەتا SUPABASE_URL و SUPABASE_KEY لە فایلی index.html پڕ بکەرەوە.</div>'; return; }
+  db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  const {data:{session}} = await db.auth.getSession();
+  if (!session) return login();
+  me = await run(db.from('profiles').select('*').eq('id', session.user.id).single());
+  if (me.role === 'pending') { $('#app').innerHTML = '<div class="card">هەژمارەکەت چاوەڕوانی پەسەندکردنی بەڕێوەبەرە.<button id="out">چوونەدەرەوە</button></div>'; $('#out').onclick = logout; return; }
+  render();
+}
+async function logout() { await db.auth.signOut(); location.reload(); }
+function login() {
+  $('#app').innerHTML = `<h1>سیستەمی کۆگا</h1><form class="card" id="f">
+  <input name="email" type="email" placeholder="ئیمەیڵ" required>
+  <input name="password" type="password" placeholder="وشەی نهێنی" minlength="6" required>
+  <button value="in">چوونەژوورەوە</button><button value="up">هەژماری نوێ</button></form>`;
+  $('#f').onsubmit = async e => {
+    e.preventDefault();
+    const c = Object.fromEntries(new FormData(e.target));
+    const up = e.submitter?.value === 'up';
+    const data = await run(up ? db.auth.signUp(c) : db.auth.signInWithPassword(c));
+    if (data.session) start(); else alert('ئیمەیڵەکەت پشتڕاست بکەرەوە، پاشان بچۆ ژوورەوە');
+  };
+}
+// فۆرم: ناردن و پاشان نوێکردنەوە
+function onForm(id, fn) {
+  const f = $(id); if (!f) return;
+  f.onsubmit = async e => { e.preventDefault(); const b = f.querySelector('button'); b.disabled = true;
+    try { await fn(Object.fromEntries(new FormData(f))); await render(); } finally { b.disabled = false; } };
+}
+function onClick(sel, fn) {
+  document.querySelectorAll(sel).forEach(b => b.onclick = async () => { b.disabled = true; try { await fn(b.dataset.id); await render(); } finally { b.disabled = false; } });
+}
+const options = ps => ps.map(p => `<option value="${p.id}">${esc(p.name)} (${p.qty})</option>`).join('');
+
+const views = {
+  async home() {
+    const [ps, vs, mv] = await Promise.all([
+      run(db.from('products').select('*')),
+      run(db.from('vehicles').select('*, vehicle_items(*)').eq('load_date', day())),
+      run(db.from('movements').select('*').gte('created_at', day() + 'T00:00:00+03:00'))]);
+    const wait = vs.filter(v => !v.vehicle_items.length || v.vehicle_items.some(i => !i.loaded)).length;
+    const sum = k => mv.filter(m => m.kind === k).reduce((a, m) => a + m.qty, 0);
+    const stat = (t, n) => `<div class="stat">${t}<b>${n}</b></div>`;
+    return [`<h1>بەخێربێیت، ${esc(me.full_name)}</h1><p class="muted">${ROLES[me.role]} · ${day()}</p>
+    <div class="card hero"><h1>${wait} ئۆتۆمبێل بۆ بارکردن</h1><div class="grid">
+    ${stat('ئۆتۆمبێلی ئەمڕۆ', vs.length)}${stat('کاڵای کەم', ps.filter(p => p.qty <= p.min_qty).length)}${stat('بەرهەم', ps.length)}</div></div>
+    <div class="grid">${stat('کارتۆنی هاتوو', sum('in'))}${stat('کارتۆنی دەرچوو', sum('out'))}${stat('نزیک بەسەرچوون', ps.filter(p => p.qty && p.expiry && p.expiry <= day(30)).length)}</div>`];
+  },
+  async stock() {
+    const ps = await run(db.from('products').select('*').order('name'));
+    return [`<h1>کۆگا</h1>
+    ${can('admin','accountant') ? `<form class="card" id="np"><b>بەرهەمی نوێ</b><input name="name" placeholder="ناو" required><input name="barcode" placeholder="بارکۆد"><input name="min_qty" type="number" min="0" placeholder="کەمترین بڕ"><label class="muted">بەرواری بەسەرچوون<input name="expiry" type="date"></label><button>زیادکردن</button></form>` : ''}
+    ${can('admin','keeper') && ps.length ? `<form class="card" id="mv"><b>هاتن / دەرچوون</b><select name="p">${options(ps)}</select><select name="k"><option value="in">هاتن</option><option value="out">دەرچوون</option></select><input name="q" type="number" min="1" placeholder="ژمارەی کارتۆن" required><button>تۆمارکردن</button></form>` : ''}
+    ${ps.map(p => `<div class="card row"><div>${esc(p.name)}<div class="muted">${esc(p.barcode)} ${esc(p.expiry)}</div></div><b class="${p.qty <= p.min_qty ? 'low' : ''}">${p.qty}</b></div>`).join('')}`,
+    () => {
+      onForm('#np', d => run(db.from('products').insert({name:d.name, barcode:d.barcode.trim() || null, min_qty:+d.min_qty || 0, expiry:d.expiry || null})));
+      onForm('#mv', d => run(db.rpc('move_stock', {p_product:+d.p, p_kind:d.k, p_qty:+d.q})));
+    }];
+  },
+  async load() {
+    const [vs, ps] = await Promise.all([
+      run(db.from('vehicles').select('*, vehicle_items(*, products(name))').order('created_at', {ascending:false}).limit(30)),
+      run(db.from('products').select('*').order('name'))]);
+    const office = can('admin','accountant');
+    return [`<h1>بارکردن</h1>
+    ${office ? `<form class="card" id="nv"><b>ئۆتۆمبێلی نوێ (بۆ ئەمڕۆ)</b><input name="plate" placeholder="ژمارەی ئۆتۆمبێل" required><input name="driver" placeholder="شۆفێر"><button>زیادکردن</button></form>` : ''}
+    ${office && vs.length && ps.length ? `<form class="card" id="ni"><b>زیادکردنی کاڵا بۆ ئۆتۆمبێل</b><select name="v">${vs.map(v => `<option value="${v.id}">${esc(v.plate)} · ${v.load_date}</option>`).join('')}</select><select name="p">${options(ps)}</select><input name="q" type="number" min="1" placeholder="ژمارەی کارتۆن" required><button>زیادکردن</button></form>` : ''}
+    ${vs.map(v => `<div class="card"><b>${esc(v.plate)}</b> <span class="muted">${esc(v.driver)} · ${v.load_date}</span>
+      ${v.vehicle_items.map(i => `<div class="row" style="margin-top:8px"><span>${esc(i.products.name)} × ${i.qty}</span>${i.loaded ? '✅' : can('admin','keeper') ? `<button class="ld" data-id="${i.id}">بارکرا</button>` : '⏳'}</div>`).join('')}</div>`).join('')}`,
+    () => {
+      onForm('#nv', d => run(db.from('vehicles').insert({plate:d.plate, driver:d.driver})));
+      onForm('#ni', d => run(db.from('vehicle_items').insert({vehicle_id:+d.v, product_id:+d.p, qty:+d.q})));
+      onClick('.ld', id => run(db.rpc('load_item', {p_item:+id})));
+    }];
+  },
+  async scan() {
+    return [`<h1>سکان</h1><div class="card"><div id="cam"></div><button id="go">کردنەوەی کامێرا</button><form id="find"><input name="code" placeholder="یان بارکۆد بنووسە" required><button>گەڕان</button></form></div><div id="res"></div>`,
+    () => {
+      const find = async code => {
+        const p = await run(db.from('products').select('*').eq('barcode', code.trim()).maybeSingle());
+        $('#res').innerHTML = p ? `<div class="card"><b>${esc(p.name)}</b><p>بڕ لە کۆگا: ${p.qty}</p><p class="muted">بەسەرچوون: ${esc(p.expiry || '—')}</p></div>` : `<div class="card">بەرهەم نەدۆزرایەوە: ${esc(code)}</div>`;
+      };
+      $('#find').onsubmit = e => { e.preventDefault(); find(e.target.code.value); };
+      $('#go').onclick = async () => {
+        await stopCam();
+        const s = new Html5Qrcode('cam'); let hit = false;
+        try {
+          await s.start({facingMode:'environment'}, {fps:10, qrbox:{width:250, height:150}}, async code => { if (hit) return; hit = true; await stopCam(); find(code); });
+          if (tab === 'scan') scanner = s; else await s.stop();
+        } catch { alert('کامێرا نەکرایەوە. مۆڵەتی کامێرا بدە (پێویستی بە https ە)'); }
+      };
+    }];
+  },
+  async req() {
+    const rs = await run(db.from('requests').select('*').order('created_at', {ascending:false}).limit(50));
+    return [`<h1>داواکارییەکان</h1><form class="card" id="nr"><input name="body" placeholder="پێداویستی چییە؟" required><button>ناردن</button></form>
+    ${rs.map(r => `<div class="card row"><span>${esc(r.body)}</span>${r.done ? '✅' : can('admin','accountant') ? `<button class="dn" data-id="${r.id}">تەواو</button>` : '⏳'}</div>`).join('')}`,
+    () => { onForm('#nr', d => run(db.from('requests').insert({body:d.body}))); onClick('.dn', id => run(db.from('requests').update({done:true}).eq('id', id))); }];
+  },
+  async me() {
+    const us = can('admin') ? await run(db.from('profiles').select('*').order('full_name')) : [];
+    return [`<h1>${esc(me.full_name)}</h1><div class="card">${ROLES[me.role]}<button id="out">چوونەدەرەوە</button></div>
+    ${us.filter(u => u.id !== me.id).map(u => `<div class="card">${esc(u.full_name)}<select class="role" data-id="${u.id}">${Object.entries(ROLES).map(([k, v]) => `<option value="${k}" ${k === u.role ? 'selected' : ''}>${v}</option>`).join('')}</select></div>`).join('')}`,
+    () => { $('#out').onclick = logout; document.querySelectorAll('.role').forEach(s => s.onchange = () => run(db.rpc('set_role', {p_user:s.dataset.id, p_role:s.value}))); }];
+  }
+};
+async function stopCam() { const s = scanner; scanner = null; if (s) await s.stop().catch(() => {}); }
+let seq = 0;
+async function render() {
+  const n = ++seq; await stopCam();
+  const [html, bind] = await views[tab]();
+  if (n !== seq) return;
+  $('#app').innerHTML = html; bind?.();
+  const nav = $('#nav'); nav.hidden = false;
+  nav.innerHTML = Object.entries({home:'سەرەکی', stock:'کۆگا', load:'بارکردن', scan:'سکان', req:'داواکاری', me:'من'}).map(([k, v]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('');
+  nav.querySelectorAll('button').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
+}
+start();
+</script>
+</body>
+</html>
