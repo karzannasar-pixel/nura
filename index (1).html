@@ -74,10 +74,17 @@ function onClick(sel, fn) {
   document.querySelectorAll(sel).forEach(b => b.onclick = async () => { b.disabled = true; try { await fn(b.dataset.id); await render(); } finally { b.disabled = false; } });
 }
 const KINDS = {sale:'فرۆشتن', return:'گەڕاوە', purchase:'مادە هاتن', supplier_return:'گەڕاوە بۆ دابینکەر', expire:'ئێکسپایەر', gift:'هەدیەی موودێر'};
+const pl = p => p ? {p_lat:p.lat, p_lng:p.lng} : {};
+const getPos = () => new Promise(res => { if (!navigator.geolocation) return res(null);
+  navigator.geolocation.getCurrentPosition(p => res({lat:p.coords.latitude, lng:p.coords.longitude}), () => res(null), {enableHighAccuracy:true, timeout:10000, maximumAge:60000}); });
+const mapA = (la, ln, t) => la == null ? '' : `<a href="https://www.google.com/maps?q=${la},${ln}" target="_blank" rel="noopener">📍 ${t || 'نەخشە'}</a>`;
 const fmt = n => Math.round(+n || 0).toLocaleString('en-US');
 const qn = n => String(+(+n).toFixed(3));
 const when = t => new Date(t).toLocaleString('en-GB', {timeZone:'Asia/Baghdad', dateStyle:'short', timeStyle:'short'});
-let viewId = null, showNew = false;
+const CATS = ["گازی سەیارە", "کڕینی کۆگا", "چاککردنی سەیارە", "قرتاسیە", "کارتی ئینتەرنێت و مۆبایل", "سولفە بۆ کارمەندانی کۆگا", "کڕینی سەیارە", "ئامولی هەوال کردن", "کڕینی کرێکار", "شتی تر"];
+const ENTRY = {payment:'قەرز وەرگیرا', sale:'فرۆشتنی نەختینە', transfer_in:'گواستنەوە هاتوو', transfer_out:'گواستنەوە چوو', expense:'خەرجی', adjust:'ڕێکخستن'};
+const repOpts = (boxes, sel) => boxes.filter(b => b.kind === 'rep').map(b => `<option ${b.rep === sel ? 'selected' : ''}>${esc(b.rep)}</option>`).join('');
+let viewId = null, showNew = false, boxId = null;
 const options = ps => ps.map(p => `<option value="${p.id}">${esc(p.name)} (${p.qty})</option>`).join('');
 
 const views = {
@@ -92,7 +99,8 @@ const views = {
     return [`<h1>بەخێربێیت، ${esc(me.full_name)}</h1><p class="muted">${ROLES[me.role]} · ${day()}</p>
     <div class="card hero"><h1>${wait} ئۆتۆمبێل بۆ بارکردن</h1><div class="grid">
     ${stat('ئۆتۆمبێلی ئەمڕۆ', vs.length)}${stat('کاڵای کەم', ps.filter(p => p.qty <= p.min_qty).length)}${stat('بەرهەم', ps.length)}</div></div>
-    <div class="grid">${stat('کارتۆنی هاتوو', sum('in'))}${stat('کارتۆنی دەرچوو', sum('out'))}${stat('نزیک بەسەرچوون', ps.filter(p => p.qty && p.expiry && p.expiry <= day(30)).length)}</div>`];
+    <div class="grid">${stat('کارتۆنی هاتوو', sum('in'))}${stat('کارتۆنی دەرچوو', sum('out'))}${stat('نزیک بەسەرچوون', ps.filter(p => p.qty && p.expiry && p.expiry <= day(30)).length)}</div>
+    ${can('admin','accountant') ? '<button id="rq" class="gray">داواکارییەکان</button>' : ''}`, () => { const b = $('#rq'); if (b) b.onclick = () => { tab = 'req'; render(); }; }];
   },
   async stock() {
     const ps = await run(db.from('products').select('*').order('name'));
@@ -146,14 +154,15 @@ const views = {
     () => { onForm('#nr', d => run(db.from('requests').insert({body:d.body}))); onClick('.dn', id => run(db.from('requests').update({done:true}).eq('id', id))); }];
   },
   async debt() {
-    const [cs, bs] = await Promise.all([run(db.from('customers').select('*').order('name')), run(db.from('customer_balance').select('*'))]);
+    const [cs, bs, boxes] = await Promise.all([run(db.from('customers').select('*').order('name')), run(db.from('customer_balance').select('*')), run(db.from('cashboxes').select('*').order('id'))]);
     const bal = {}; bs.forEach(b => bal[b.id] = +b.balance);
     const all = cs.reduce((a, c) => a + (bal[c.id] || 0), 0);
     const list = q => cs.filter(c => !q || c.name.includes(q) || (c.account || '').includes(q)).sort((a, b) => (bal[b.id] || 0) - (bal[a.id] || 0))
-      .map(c => `<div class="card"><div class="row"><div>${esc(c.name)}<div class="muted">${esc(c.address || '')} ${esc(c.phone || '')}</div></div><b class="${bal[c.id] > 0 ? 'low' : ''}">${fmt(bal[c.id])}</b></div>
-      <div class="row" style="margin-top:8px"><button class="pay sm" data-id="${c.id}">پارە وەرگیرا</button><button class="ed sm gray" data-id="${c.id}">گۆڕینی زانیاری</button></div></div>`).join('');
+      .map(c => `<div class="card"><div class="row"><div>${esc(c.name)}<div class="muted">${esc(c.address || '')} ${esc(c.phone || '')}</div><div>${mapA(c.lat, c.lng, 'شوێنی مارکێت') || '<span class="muted">شوێن دیاری نەکراوە</span>'}</div></div><b class="${bal[c.id] > 0 ? 'low' : ''}">${fmt(bal[c.id])}</b></div>
+      <div class="row" style="margin-top:8px"><button class="pay sm" data-id="${c.id}">پارە وەرگیرا</button><button class="ed sm gray" data-id="${c.id}">گۆڕینی زانیاری</button></div>
+      <div class="row" style="margin-top:8px"><button class="loc sm gray" data-id="${c.id}">📍 شوێنی ئێستا بۆ ئەم مارکێتە</button>${can('admin') ? `<button class="hist sm gray" data-id="${c.id}">پارەدانەکان</button>` : ''}</div><div class="ph" id="ph${c.id}"></div></div>`).join('');
     return [`<h1>کڕیار و قەرز</h1><div class="card"><div class="muted">کۆی قەرزی ماوە (${cs.length} کڕیار)</div><h2>${fmt(all)} د.ع</h2></div>
-    <details class="card"><summary>کڕیاری نوێ</summary><form id="nc"><input name="name" placeholder="ناوی مارکێت" required><input name="address" placeholder="ناونیشان"><input name="phone" placeholder="ژمارەی تەلەفۆن"><input name="rep" placeholder="مەندوب" value="دابان"><button>زیادکردن</button></form></details>
+    <details class="card"><summary>کڕیاری نوێ</summary><form id="nc"><input name="name" placeholder="ناوی مارکێت" required><input name="address" placeholder="ناونیشان"><input name="phone" placeholder="ژمارەی تەلەفۆن"><select name="rep">${repOpts(boxes, 'دابان')}</select><label class="chk"><input type="checkbox" name="gps" checked> شوێنی ئێستام وەک شوێنی مارکێت تۆمار بکە</label><button>زیادکردن</button></form></details>
     <input id="q" placeholder="گەڕان بە ناوی مارکێت..."><div id="dl">${list('')}</div>`,
     () => {
       const bind = () => {
@@ -162,7 +171,20 @@ const views = {
           const a = prompt(`${c.name}\nقەرزی ماوە: ${fmt(bal[c.id])}\nبڕی پارەی وەرگیراو:`);
           if (!a) return; const n = parseFloat(a.replace(/,/g, ''));
           if (!n) return alert('بڕەکە هەڵەیە');
-          await run(db.rpc('add_payment', {p_customer:c.id, p_amount:n, p_note:''})); await render();
+          await run(db.rpc('add_payment', {p_customer:c.id, p_amount:n, p_note:'', ...pl(await getPos())})); await render();
+        });
+        document.querySelectorAll('.loc').forEach(b => b.onclick = async () => {
+          const c = cs.find(x => x.id == b.dataset.id);
+          if (!confirm('شوێنی ئێستای مۆبایلەکەت وەک شوێنی «' + c.name + '» تۆمار بکرێت؟')) return;
+          const p = await getPos(); if (!p) return alert('شوێن وەرنەگیرا. Location لە مۆبایل و Chrome ڕێپێبدە.');
+          await run(db.from('customers').update({lat:p.lat, lng:p.lng}).eq('id', c.id)); await render();
+        });
+        document.querySelectorAll('.hist').forEach(b => b.onclick = async () => {
+          const id = b.dataset.id, box = $('#ph' + id);
+          if (box.innerHTML) { box.innerHTML = ''; return; }
+          const [ps, pr] = await Promise.all([run(db.from('customer_payments').select('*').eq('customer_id', id).order('created_at', {ascending:false}).limit(10)), run(db.from('profiles').select('id, full_name'))]);
+          const nm = {}; pr.forEach(p => nm[p.id] = p.full_name);
+          box.innerHTML = ps.map(p => `<div class="muted" style="margin-top:6px">${when(p.created_at)} · <b>${fmt(p.amount)}</b> · ${esc(nm[p.user_id] || '')} ${mapA(p.lat, p.lng, 'شوێنی وەرگرتن')}</div>`).join('') || '<div class="muted">هیچ پارەدانێک نییە</div>';
         });
         document.querySelectorAll('.ed').forEach(b => b.onclick = async () => {
           const c = cs.find(x => x.id == b.dataset.id);
@@ -173,14 +195,15 @@ const views = {
       };
       bind();
       $('#q').oninput = e => { $('#dl').innerHTML = list(e.target.value.trim()); bind(); };
-      onForm('#nc', d => run(db.from('customers').insert({name:d.name.trim(), address:d.address.trim() || null, phone:d.phone.trim() || null, rep:d.rep.trim() || 'دابان'})));
+      onForm('#nc', async d => { const p = d.gps ? await getPos() : null; await run(db.from('customers').insert({name:d.name.trim(), address:d.address.trim() || null, phone:d.phone.trim() || null, rep:d.rep.trim() || 'دابان', lat:p ? p.lat : null, lng:p ? p.lng : null})); });
     }];
   },
   async rcpt() {
-    const [rs, cs, ps] = await Promise.all([
+    const [rs, cs, ps, boxes] = await Promise.all([
       run(db.from('receipts').select('*, customers(name), receipt_items(qty, price)').order('created_at', {ascending:false}).limit(30)),
       run(db.from('customers').select('id, name, rep').order('name')),
-      run(db.from('products').select('*').order('name'))]);
+      run(db.from('products').select('*').order('name')),
+      run(db.from('cashboxes').select('*').order('id'))]);
     const tot = r => r.receipt_items.reduce((a, i) => a + i.qty * i.price, 0);
     const pOpts = ps.map(p => `<option value="${p.id}" data-r="${p.price_retail || 0}" data-h="${p.price_half || 0}" data-w="${p.price_whole || 0}">${esc(p.name)} (${qn(p.qty)})</option>`).join('');
     return [`<h1>وەسڵەکان</h1>
@@ -189,7 +212,7 @@ const views = {
       <select name="kind" id="kd">${Object.entries(KINDS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
       <div id="cw"><input name="cust" list="cl" placeholder="ناوی مارکێت" autocomplete="off"><datalist id="cl">${cs.map(c => `<option value="${esc(c.name)}">`).join('')}</datalist></div>
       <input name="party" id="pt" placeholder="ناوی ئەو شوێنەی لێی دەکڕیت / دەیگەڕێنیتەوە" style="display:none">
-      <input name="rep" placeholder="ناوی مەندوب" value="دابان">
+      <select name="rep" id="rp">${repOpts(boxes, 'دابان')}</select>
       <select id="lv"><option value="r">نرخی مفرد</option><option value="h">نرخی نیوەجملە</option><option value="w">نرخی جملە</option></select>
       <div id="ln"></div><button type="button" id="al" class="gray">+ بەرهەم</button>
       <label class="chk" id="cr"><input type="checkbox" name="credit"> قەرزە (بچێتە سەر قەرزی مارکێت)</label>
@@ -219,6 +242,7 @@ const views = {
         $('#lv').style.display = k === 'sale' || k === 'return' ? '' : 'none';
       };
       $('#kd').onchange();
+      f.querySelector('[name=cust]').onchange = e => { const c = cs.find(x => x.name === e.target.value.trim()); if (c && c.rep) $('#rp').value = c.rep; };
       f.onsubmit = async e => {
         e.preventDefault(); const b = f.querySelector('button:not([type])'); b.disabled = true;
         try {
@@ -226,7 +250,7 @@ const views = {
           const c = cs.find(x => x.name === (d.cust || '').trim());
           const items = [...document.querySelectorAll('.li')].map(l => ({product:+l.querySelector('select').value, qty:+l.querySelector('.q').value, price:+l.querySelector('.pr').value || 0})).filter(i => i.qty > 0);
           if (['sale', 'return'].includes(d.kind) && !c) { alert('مارکێت لە لیستەکە هەڵبژێرە'); return; }
-          const id = await run(db.rpc('create_receipt', {p_kind:d.kind, p_customer:c ? c.id : null, p_party:d.party || '', p_rep:d.rep || '', p_note:d.note || '', p_credit:!!d.credit, p_items:items}));
+          const id = await run(db.rpc('create_receipt', {p_kind:d.kind, p_customer:c ? c.id : null, p_party:d.party || '', p_rep:d.rep || '', p_note:d.note || '', p_credit:!!d.credit, p_items:items, ...pl(await getPos())}));
           showNew = false; viewId = id; tab = 'receipt'; await render();
         } finally { b.disabled = false; }
       };
@@ -235,15 +259,43 @@ const views = {
   async receipt() {
     const r = await run(db.from('receipts').select('*, customers(*), receipt_items(*, products(name))').eq('id', viewId).single());
     const t = r.receipt_items.reduce((a, i) => a + i.qty * i.price, 0);
+    let who = ''; if (can('admin') && r.created_by) { try { const pf = await db.from('profiles').select('full_name').eq('id', r.created_by).single(); who = pf.data ? pf.data.full_name : ''; } catch (e) {} }
     return [`<div class="card"><h1>وەسڵی ${KINDS[r.kind]}</h1>
       <p>ژمارەی وەسڵ: <b>${r.num}</b><br>بەروار: ${when(r.created_at)}</p>
       ${r.customers ? `<p>مارکێت: <b>${esc(r.customers.name)}</b><br>ناونیشان: ${esc(r.customers.address || '—')}<br>تەلەفۆن: ${esc(r.customers.phone || '—')}</p>` : r.party ? `<p>لایەن: <b>${esc(r.party)}</b></p>` : ''}
       <p>مەندوب: ${esc(r.rep || '—')}${r.kind === 'sale' ? `<br>جۆری پارەدان: ${r.credit ? 'قەرز' : 'نەختینە'}` : ''}</p>
       <table><tr><th>بەرهەم</th><th>بڕ</th><th>نرخ</th><th>کۆ</th></tr>
       ${r.receipt_items.map(i => `<tr><td>${esc(i.products.name)}</td><td>${qn(i.qty)}</td><td>${fmt(i.price)}</td><td>${fmt(i.qty * i.price)}</td></tr>`).join('')}</table>
-      <h2>کۆی گشتی: ${fmt(t)} د.ع</h2>${r.note ? `<p class="muted">${esc(r.note)}</p>` : ''}</div>
+      <h2>کۆی گشتی: ${fmt(t)} د.ع</h2>${can('admin') ? `<p class="muted noprint">${esc(who)} ${mapA(r.lat, r.lng, 'شوێنی دروستکردنی وەسڵ') || 'شوێنی وەسڵ تۆمار نەکراوە'}</p>` : ''}${r.note ? `<p class="muted">${esc(r.note)}</p>` : ''}</div>
       <button class="noprint" id="pr">چاپکردن</button><button class="noprint gray" id="bk">گەڕانەوە</button>`,
     () => { $('#pr').onclick = () => window.print(); $('#bk').onclick = () => { tab = 'rcpt'; render(); }; }];
+  },
+  async cash() {
+    const [boxes, bals] = await Promise.all([run(db.from('cashboxes').select('*').order('id')), run(db.from('cashbox_balance').select('*'))]);
+    const bal = {}; bals.forEach(b => bal[b.id] = +b.balance);
+    const all = boxes.reduce((a, b) => a + (bal[b.id] || 0), 0);
+    return [`<h1>صندوقەکان</h1><div class="card"><div class="muted">کۆی هەموو صندوقەکان</div><h2>${fmt(all)} د.ع</h2></div>
+    ${boxes.map(b => `<div class="card row" data-id="${b.id}"><b>${esc(b.name)}</b><b class="${bal[b.id] < 0 ? 'low' : ''}">${fmt(bal[b.id])}</b></div>`).join('')}`,
+    () => document.querySelectorAll('.card[data-id]').forEach(el => el.onclick = () => { boxId = el.dataset.id; tab = 'box'; render(); })];
+  },
+  async box() {
+    const [boxes, bals, es] = await Promise.all([run(db.from('cashboxes').select('*').order('id')), run(db.from('cashbox_balance').select('*')),
+      run(db.from('cash_entries').select('*').eq('box_id', boxId).order('created_at', {ascending:false}).limit(60))]);
+    const b = boxes.find(x => x.id == boxId), bal = +(bals.find(x => x.id == boxId)?.balance || 0);
+    const others = boxes.filter(x => x.id != boxId).map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+    return [`<h1>${esc(b.name)}</h1><div class="card hero"><div class="muted">ماوە</div><h1>${fmt(bal)} د.ع</h1></div>
+    <details class="card"><summary>خەرجی</summary><form id="ex"><input name="a" type="number" step="any" min="0" placeholder="بڕ" required><select name="c">${CATS.map(c=>`<option>${c}</option>`).join('')}</select><input name="n" placeholder="تێبینی (دڵخوازە)"><button>تۆمارکردنی خەرجی</button></form></details>
+    <details class="card"><summary>گواستنەوە بۆ صندوقێکی تر</summary><form id="tr"><select name="to">${others}</select><input name="a" type="number" step="any" min="0" placeholder="بڕ" required><input name="n" placeholder="تێبینی"><button>گواستنەوە</button></form></details>
+    <details class="card"><summary>ڕێکخستنی بڕ (بڕی سەرەتا)</summary><form id="ad"><input name="a" type="number" step="any" placeholder="بڕ (+ زیاد، − کەم)" required><input name="n" placeholder="تێبینی"><button>تۆمارکردن</button></form></details>
+    <h2>جووڵەکان</h2>
+    ${es.map(e => `<div class="card row"><div>${ENTRY[e.kind]}<div class="muted">${esc(e.note || '')} · ${when(e.created_at)}</div></div><b class="${e.amount < 0 ? 'low' : ''}">${e.amount > 0 ? '+' : ''}${fmt(e.amount)}</b></div>`).join('') || '<p class="muted">هێشتا هیچ جووڵەیەک نییە</p>'}
+    <button class="gray" id="bk">گەڕانەوە</button>`,
+    () => {
+      $('#bk').onclick = () => { tab = 'cash'; render(); };
+      onForm('#ex', d => run(db.rpc('cash_expense', {p_box:+boxId, p_amount:+d.a, p_note:d.c+(d.n?' - '+d.n:'')})));
+      onForm('#tr', d => run(db.rpc('cash_transfer', {p_from:+boxId, p_to:+d.to, p_amount:+d.a, p_note:d.c+(d.n?' - '+d.n:'')})));
+      onForm('#ad', d => run(db.rpc('cash_adjust', {p_box:+boxId, p_amount:+d.a, p_note:d.c+(d.n?' - '+d.n:'')})));
+    }];
   },
   async me() {
     const us = can('admin') ? await run(db.from('profiles').select('*').order('full_name')) : [];
@@ -260,7 +312,7 @@ async function render() {
   if (n !== seq) return;
   $('#app').innerHTML = html; bind?.();
   const nav = $('#nav'); nav.hidden = false;
-  nav.innerHTML = Object.entries({home:'سەرەکی', stock:'کۆگا', load:'بارکردن', scan:'سکان', req:'داواکاری', ...(can('admin','accountant') ? {rcpt:'وەسڵ', debt:'قەرز'} : {}), me:'من'}).map(([k, v]) => `<button data-t="${k}" class="${k === tab || (k === 'rcpt' && tab === 'receipt') ? 'on' : ''}">${v}</button>`).join('');
+  nav.innerHTML = Object.entries(can('admin','accountant') ? {home:'سەرەکی', stock:'کۆگا', load:'بارکردن', scan:'سکان', rcpt:'وەسڵ', debt:'قەرز', cash:'صندوق', me:'من'} : {home:'سەرەکی', stock:'کۆگا', load:'بارکردن', scan:'سکان', req:'داواکاری', me:'من'}).map(([k, v]) => `<button data-t="${k}" class="${k === tab || (k === 'rcpt' && tab === 'receipt') || (k === 'cash' && tab === 'box') ? 'on' : ''}">${v}</button>`).join('');
   nav.querySelectorAll('button').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
 }
 start();
