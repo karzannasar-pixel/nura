@@ -91,7 +91,7 @@ const views = {
     return [`<h1>کۆگا</h1>
     ${can('admin','accountant') ? `<form class="card" id="np"><b>بەرهەمی نوێ</b><input name="name" placeholder="ناو" required><input name="barcode" placeholder="بارکۆد"><input name="min_qty" type="number" min="0" placeholder="کەمترین بڕ"><label class="muted">بەرواری بەسەرچوون<input name="expiry" type="date"></label><button>زیادکردن</button></form>` : ''}
     ${can('admin','keeper') && ps.length ? `<form class="card" id="mv"><b>هاتن / دەرچوون</b><select name="p">${options(ps)}</select><select name="k"><option value="in">هاتن</option><option value="out">دەرچوون</option></select><input name="q" type="number" min="1" placeholder="ژمارەی کارتۆن" required><button>تۆمارکردن</button></form>` : ''}
-    ${ps.map(p => `<div class="card row"><div>${esc(p.name)}<div class="muted">${esc(p.barcode)} ${esc(p.expiry)}</div></div><b class="${p.qty <= p.min_qty ? 'low' : ''}">${p.qty}</b></div>`).join('')}`,
+    ${ps.map(p => `<div class="card row"><div>${esc(p.name)}<div class="muted">${esc(p.barcode)} ${esc(p.expiry)}</div>${can('admin','accountant') && p.price_retail ? `<div class="muted">مفرد ${p.price_retail.toLocaleString()}${p.price_half ? ' · نیوەجملە ' + p.price_half.toLocaleString() : ''}${p.price_whole ? ' · جملە ' + p.price_whole.toLocaleString() : ''}${p.offer ? ' · ' + esc(p.offer) : ''}</div>` : ''}</div><b class="${p.qty <= p.min_qty ? 'low' : ''}">${p.qty}</b></div>`).join('')}`,
     () => {
       onForm('#np', d => run(db.from('products').insert({name:d.name, barcode:d.barcode.trim() || null, min_qty:+d.min_qty || 0, expiry:d.expiry || null})));
       onForm('#mv', d => run(db.rpc('move_stock', {p_product:+d.p, p_kind:d.k, p_qty:+d.q})));
@@ -137,6 +137,31 @@ const views = {
     ${rs.map(r => `<div class="card row"><span>${esc(r.body)}</span>${r.done ? '✅' : can('admin','accountant') ? `<button class="dn" data-id="${r.id}">تەواو</button>` : '⏳'}</div>`).join('')}`,
     () => { onForm('#nr', d => run(db.from('requests').insert({body:d.body}))); onClick('.dn', id => run(db.from('requests').update({done:true}).eq('id', id))); }];
   },
+  async debt() {
+    const [ds, pays] = await Promise.all([run(db.from('debts').select('*').order('name')), run(db.from('debt_payments').select('debt_id, amount'))]);
+    const paid = {}; pays.forEach(x => paid[x.debt_id] = (paid[x.debt_id] || 0) + +x.amount);
+    const left = d => +d.total - (paid[d.id] || 0);
+    const fmt = n => Math.round(n).toLocaleString('en-US');
+    const all = ds.reduce((a, d) => a + left(d), 0);
+    window._ds = ds; window._left = left; window._fmt = fmt;
+    const list = q => ds.filter(d => !q || d.name.includes(q) || d.account.includes(q)).sort((a, b) => left(b) - left(a))
+      .map(d => `<div class="card row"><div>${esc(d.name)}<div class="muted">${esc(d.account)}</div></div><div style="text-align:left"><b class="${left(d) > 0 ? 'low' : ''}">${fmt(left(d))}</b><br><button class="pay" data-id="${d.id}">پارە وەرگیرا</button></div></div>`).join('');
+    window._list = list;
+    return [`<h1>قەرز</h1><div class="card"><div class="muted">کۆی قەرزی ماوە (${ds.length} کڕیار)</div><h2>${fmt(all)} د.ع</h2></div>
+    <input id="q" placeholder="گەڕان بە ناوی مارکێت...">
+    <div id="dl">${list('')}</div>`,
+    () => {
+      const bind = () => document.querySelectorAll('.pay').forEach(b => b.onclick = async () => {
+        const d = ds.find(x => x.id == b.dataset.id);
+        const a = prompt(`${d.name}\nماوە: ${fmt(left(d))}\nبڕی پارەی وەرگیراو:`);
+        if (!a) return; const n = parseFloat(a.replace(/,/g, ''));
+        if (!n) return alert('بڕەکە هەڵەیە');
+        await run(db.rpc('add_payment', {p_debt:d.id, p_amount:n, p_note:''})); await render();
+      });
+      bind();
+      $('#q').oninput = e => { $('#dl').innerHTML = list(e.target.value.trim()); bind(); };
+    }];
+  },
   async me() {
     const us = can('admin') ? await run(db.from('profiles').select('*').order('full_name')) : [];
     return [`<h1>${esc(me.full_name)}</h1><div class="card">${ROLES[me.role]}<button id="out">چوونەدەرەوە</button></div>
@@ -152,7 +177,7 @@ async function render() {
   if (n !== seq) return;
   $('#app').innerHTML = html; bind?.();
   const nav = $('#nav'); nav.hidden = false;
-  nav.innerHTML = Object.entries({home:'سەرەکی', stock:'کۆگا', load:'بارکردن', scan:'سکان', req:'داواکاری', me:'من'}).map(([k, v]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('');
+  nav.innerHTML = Object.entries({home:'سەرەکی', stock:'کۆگا', load:'بارکردن', scan:'سکان', req:'داواکاری', ...(can('admin','accountant') ? {debt:'قەرز'} : {}), me:'من'}).map(([k, v]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${v}</button>`).join('');
   nav.querySelectorAll('button').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
 }
 start();
