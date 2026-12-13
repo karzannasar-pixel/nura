@@ -77,6 +77,7 @@ const KINDS = {sale:'فرۆشتن', return:'گەڕاوە', purchase:'مادە ه
 const fmt = n => Math.round(+n || 0).toLocaleString('en-US');
 const qn = n => String(+(+n).toFixed(3));
 const when = t => new Date(t).toLocaleString('en-GB', {timeZone:'Asia/Baghdad', dateStyle:'short', timeStyle:'short'});
+const CATS = ["گازی سەیارە", "کڕینی کۆگا", "چاککردنی سەیارە", "قرتاسیە", "کارتی ئینتەرنێت و مۆبایل", "سولفە بۆ کارمەندانی کۆگا", "کڕینی سەیارە", "ئامولی هەوال کردن", "کڕینی کرێکار", "شتی تر"];
 const ENTRY = {payment:'قەرز وەرگیرا', sale:'فرۆشتنی نەختینە', transfer_in:'گواستنەوە هاتوو', transfer_out:'گواستنەوە چوو', expense:'خەرجی', adjust:'ڕێکخستن'};
 const repOpts = (boxes, sel) => boxes.filter(b => b.kind === 'rep').map(b => `<option ${b.rep === sel ? 'selected' : ''}>${esc(b.rep)}</option>`).join('');
 let viewId = null, showNew = false, boxId = null;
@@ -264,7 +265,7 @@ const views = {
     const b = boxes.find(x => x.id == boxId), bal = +(bals.find(x => x.id == boxId)?.balance || 0);
     const others = boxes.filter(x => x.id != boxId).map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
     return [`<h1>${esc(b.name)}</h1><div class="card hero"><div class="muted">ماوە</div><h1>${fmt(bal)} د.ع</h1></div>
-    <details class="card"><summary>خەرجی</summary><form id="ex"><input name="a" type="number" step="any" min="0" placeholder="بڕ" required><input name="n" placeholder="بۆ چی؟"><button>تۆمارکردنی خەرجی</button></form></details>
+    <details class="card"><summary>خەرجی</summary><form id="ex"><input name="a" type="number" step="any" min="0" placeholder="بڕ" required><select name="c">${CATS.map(c=>`<option>${c}</option>`).join('')}</select><input name="n" placeholder="تێبینی (دڵخوازە)"><button>تۆمارکردنی خەرجی</button></form></details>
     <details class="card"><summary>گواستنەوە بۆ صندوقێکی تر</summary><form id="tr"><select name="to">${others}</select><input name="a" type="number" step="any" min="0" placeholder="بڕ" required><input name="n" placeholder="تێبینی"><button>گواستنەوە</button></form></details>
     <details class="card"><summary>ڕێکخستنی بڕ (بڕی سەرەتا)</summary><form id="ad"><input name="a" type="number" step="any" placeholder="بڕ (+ زیاد، − کەم)" required><input name="n" placeholder="تێبینی"><button>تۆمارکردن</button></form></details>
     <h2>جووڵەکان</h2>
@@ -272,9 +273,9 @@ const views = {
     <button class="gray" id="bk">گەڕانەوە</button>`,
     () => {
       $('#bk').onclick = () => { tab = 'cash'; render(); };
-      onForm('#ex', d => run(db.rpc('cash_expense', {p_box:+boxId, p_amount:+d.a, p_note:d.n})));
-      onForm('#tr', d => run(db.rpc('cash_transfer', {p_from:+boxId, p_to:+d.to, p_amount:+d.a, p_note:d.n})));
-      onForm('#ad', d => run(db.rpc('cash_adjust', {p_box:+boxId, p_amount:+d.a, p_note:d.n})));
+      onForm('#ex', d => run(db.rpc('cash_expense', {p_box:+boxId, p_amount:+d.a, p_note:d.c+(d.n?' - '+d.n:'')})));
+      onForm('#tr', d => run(db.rpc('cash_transfer', {p_from:+boxId, p_to:+d.to, p_amount:+d.a, p_note:d.c+(d.n?' - '+d.n:'')})));
+      onForm('#ad', d => run(db.rpc('cash_adjust', {p_box:+boxId, p_amount:+d.a, p_note:d.c+(d.n?' - '+d.n:'')})));
     }];
   },
   async me() {
